@@ -1,0 +1,128 @@
+updater.py #!/usr/bin/env python3
+import json, datetime as dt, os, re, requests
+from bs4 import BeautifulSoup
+
+AUCTION_ID = '180'                 # Itaquaquecetuba
+OUT_JSON   = 'lots.json'
+DAYS_AHEAD = 7
+TODAY      = dt.date.today()
+END_DAY    = TODAY + dt.timedelta(days=DAYS_AHEAD)
+
+def fetch_lots():
+    url  = f'https://www.copart.com/public/data/lots/{AUCTION_ID}'
+    hdrs = {'User-Agent':'Mozilla/5.0'}
+    try:
+        data = requests.get(url, headers=hdrs, timeout=30).json()
+    except:
+        data = {'lots':[]}
+    return data.get('lots', [])
+
+def fipe_value(model_year):
+    try:
+        r = requests.get(f'https://parallelum.com.br/fipe/api/v1/carros/marcas/59/modelos/7958/anos/{model_year-1}-1')
+        return int(r.json()['Valor'].replace('R$ ','').replace('.','').split(',')[0])
+    except:
+        return 0
+
+def parse_lot(row):
+    lote = row['lotNumber']
+    modelo = f"{row['year']} {row['make']} {row['model']}".strip()
+    km     = int(re.sub(r'\D','', str(row.get('odometer','0'))))
+    est    = row.get('estimatedRepairCost','0').replace('$','').replace(',','')
+    estbrl = int(float(est)*5.0)
+    fipe   = fipe_value(row['year'])
+    imgs   = list(range(1, int(row.get('imagesCount',4))+1))
+    return {
+        'lote':lote,
+        'modelo':modelo,
+        'km':km,
+        'est':f'R$ {estbrl:,}'.replace(',','.'),
+        'fipe':fipe,
+        'img':imgs,
+        'date':row.get('saleDate','')[:10]
+    }
+
+def main():
+    lots = fetch_lots()
+    filtered = [parse_lot(l) for l in lots
+                if (d:=l.get('saleDate','')[:10]) and TODAY<=dt.datetime.strptime(d,'%Y-%m-%d').date()<=END_DAY]
+    with open(OUT_JSON,'w',encoding='utf8') as f:
+        json.dump(filtered, f, indent=2, ensure_ascii=False)
+    print(f'{len(filtered)} lotes capturados até {END_DAY}.')
+
+if __name__ == '__main__':
+    main()
+Commit          
+
+.github/workflows/update.yml
+
+name: Atualiza lotes Copart
+
+on:
+  schedule:
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version:'3.11'}
+      - run: pip install requests beautifulsoup4
+      - run: python updater.py
+      - run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add lots.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "lotes $(date -d today +%F)" && git push)
+
+Commit
+
+index.html
+
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8"/>
+<title>Copart IA – lotes 7 dias</title>
+<style>
+body{font-family:system-ui, sans-serif; margin:0; background:#111; color:#eee}
+h1{margin:1rem}
+table{width:100%; border-collapse:collapse}
+td,th{padding:.5rem; border-bottom:1px solid #333}
+img{height:100px; cursor:pointer}
+a button{padding:.4rem .8rem; background:#0bf; color:#000; border:0; cursor:pointer}
+</style>
+</head>
+<body>
+<h1>Copart Itaquaquecetuba – próximos 7 dias</h1>
+<table id="t"></table>
+
+<script>
+let lots=[];
+fetch('lots.json').then(r=>r.json()).then(j=>{lots=j; render(lots);}).catch(()=>render([]));
+
+function render(data){
+  const t=document.getElementById('t');
+  t.innerHTML='<tr><th>Lote</th><th>Modelo</th><th>KM</th><th>Estimativa</th><th>FIPE</th><th>Fotos</th><th>Download</th></tr>';
+  data.forEach(l=>{
+    const imgs=l.img.map(n=>`<img src="https://cs.copart.com/v1/AUTH_svc.pdoc00001/PIX${l.lote.toString().padStart(6,'0')}_${n}.jpg" onclick="window.open(this.src)">`).join('');
+    const zip=`https://cs.copart.com/v1/AUTH_svc.pdoc00001/lotPix/${l.lote.toString().padStart(6,'0')}.zip`;
+    t.insertAdjacentHTML('beforeend',`<tr>
+      <td>${l.lote}</td><td>${l.modelo}</td><td>${l.km.toLocaleString('pt-BR')}</td>
+      <td>${l.est}</td><td>R$ ${l.fipe.toLocaleString('pt-BR')}</td>
+      <td>${imgs}</td><td><a href="${zip}" download><button>ZIP</button></a></td></tr>`);
+  });
+}
+</script>
+</body>
+</html>
+Commit
+
+README.md
+# Copart-IA
+Site que lista lotes do leilão Copart Itaquaquecetuba com 7 dias de antecedência.  
+Atualização automática via GitHub Actions.
+Commit
